@@ -1010,18 +1010,46 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                         )
                         device["battery_size"] = size
                         cap_change = True
-                    if (
-                        exp := device.get("sub_package_num")
+                    # Smart expansion pack detection
+                    # Check multiple sources but validate actual connection
+                    reported_exp = (
+                        device.get("sub_package_num")
                         or mqtt.get("expansion_packs")
                         or 0
-                    ) != device.get("expansion_packs"):
+                    )
+
+                    # Validate if expansion is actually connected by checking:
+                    # 1. Reported expansion packs > 0
+                    # 2. Expansion SOC > 0 OR expansion type is set and valid
+                    actual_exp = 0
+                    if reported_exp and int(reported_exp) > 0:
+                        exp_soc = mqtt.get("exp_1_soc", 0)
+                        exp_type = mqtt.get("exp_1_type", "")
+
+                        # Consider expansion connected only if:
+                        # - SOC > 0 (actively detected with charge), OR
+                        # - SOC is 0 but type is set AND expansion temp > ambient (expansion is connected but drained)
+                        exp_temp = mqtt.get("exp_1_temperature", 0)
+                        device_temp = mqtt.get("temperature", 0)
+
+                        if (
+                            (exp_soc and int(exp_soc) > 0) or
+                            (exp_type and exp_type not in ["", "0", None] and
+                             exp_temp and int(exp_temp) > 0 and abs(int(exp_temp) - int(device_temp or 0)) < 10)
+                        ):
+                            actual_exp = int(reported_exp)
+                            _LOGGER.info(f"Expansion detected: packs={actual_exp}, soc={exp_soc}, type={exp_type}")
+                        else:
+                            _LOGGER.info(f"No actual expansion detected: reported={reported_exp}, soc={exp_soc}, type={exp_type}, temp={exp_temp}, device_temp={device_temp}")
+
+                    if actual_exp != device.get("expansion_packs"):
                         # update calculated exp number in Api cache
-                        device["expansion_packs"] = exp
+                        device["expansion_packs"] = actual_exp
                         cap_change = True
                     # recalculate capacity if required
-                    if cap_change and str(size).isdigit() and str(exp).isdigit():
+                    if cap_change and str(size).isdigit() and str(actual_exp).isdigit():
                         # NOTE: Expansions for SB2 + 3 can have mixed capacity, which cannot be identified
-                        device["battery_capacity"] = f"{size * (1 + exp):.0f}"
+                        device["battery_capacity"] = f"{size * (1 + actual_exp):.0f}"
                     cap = device.get("battery_capacity")
                     # get total SOC, prefer Api value if provided
                     soc = (
